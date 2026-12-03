@@ -491,8 +491,13 @@ if test "x$enable_rohc_tests" = "xyes" ; then
 				cross_compiling_libgcc_dir="`dirname "${cross_compiling_libgcc_file}"`"
 				cross_compiling_sysroot="`${CC} -print-sysroot`"
 				cross_compiling_emulator_name="qemu-arm"
+				# hard-float sysroots name their dynamic loader ld-linux-armhf.so.3
+				cross_compiling_ld_so="${cross_compiling_sysroot}/lib/ld-linux.so.3"
+				if test -e "${cross_compiling_sysroot}/lib/ld-linux-armhf.so.3" ; then
+					cross_compiling_ld_so="${cross_compiling_sysroot}/lib/ld-linux-armhf.so.3"
+				fi
 				cross_compiling_emulator_cmd="qemu-arm -B 1048576 \
-				                              ${cross_compiling_sysroot}/lib/ld-linux.so.3 \
+				                              ${cross_compiling_ld_so} \
 				                              --library-path ${cross_compiling_sysroot}/lib:${cross_compiling_sysroot}/usr/lib:${cross_compiling_libgcc_dir}"
 			fi
 		elif test "x$host_cpu" = "xpowerpc" && \
