@@ -32,7 +32,7 @@
 #include <assert.h>
 
 static int tcp_code_replicate_ipv4_part(const struct rohc_comp_ctxt *const context,
-                                        ip_context_t *const ip_context,
+                                        const ip_context_t *const ip_context,
                                         const struct ipv4_hdr *const ipv4,
                                         const rohc_ip_id_behavior_t ip_id_behavior,
                                         const bool ttl_changed,
@@ -41,7 +41,7 @@ static int tcp_code_replicate_ipv4_part(const struct rohc_comp_ctxt *const conte
 	__attribute__((warn_unused_result, nonnull(1, 2, 3, 6)));
 
 static int tcp_code_replicate_ipv6_part(const struct rohc_comp_ctxt *const context,
-                                        ip_context_t *const ip_context,
+                                        const ip_context_t *const ip_context,
                                         const struct ipv6_hdr *const ipv6,
                                         uint8_t *const rohc_data,
                                         const size_t rohc_max_len)
@@ -53,18 +53,26 @@ static int tcp_code_replicate_ipv6_opt_part(const struct rohc_comp_ctxt *const c
                                             const size_t rohc_max_len)
 	__attribute__((warn_unused_result, nonnull(1, 2, 3)));
 
+static rohc_tcp_port_type_t tcp_code_replicate_tcp_port(const uint16_t port_ctxt,
+                                                        const uint16_t port_pkt_nbo,
+                                                        uint8_t *const rohc_data,
+                                                        const size_t rohc_max_len)
+	__attribute__((warn_unused_result, nonnull(3)));
+
 static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const context,
+                                       const struct rohc_comp_ctxt *const ref_ctxt,
                                        const struct rohc_pkt_hdrs *const uncomp_pkt_hdrs,
-                                       struct tcp_tmp_variables *const tmp,
+                                       const struct tcp_tmp_variables *const tmp,
                                        uint8_t *const rohc_data,
                                        const size_t rohc_max_len)
-	__attribute__((warn_unused_result, nonnull(1, 2, 3, 4)));
+	__attribute__((warn_unused_result, nonnull(1, 2, 3, 4, 5)));
 
 
 /**
  * @brief Code the replicate chain of an IR packet
  *
- * @param context           The compression context
+ * @param context           The real compression context for traces and update
+ * @param ref_ctxt          The reference compression context to detect changes
  * @param uncomp_pkt_hdrs   The uncompressed headers to encode
  * @param tmp               The temporary state for the compressed packet
  * @param[out] rohc_pkt     The ROHC packet being built
@@ -72,13 +80,14 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
  * @return                  The length of the ROHC packet if successful,
  *                          -1 otherwise
  */
-int tcp_code_replicate_chain(struct rohc_comp_ctxt *const context,
+int tcp_code_replicate_chain(const struct rohc_comp_ctxt *const context,
+                             const struct rohc_comp_ctxt *const ref_ctxt,
                              const struct rohc_pkt_hdrs *const uncomp_pkt_hdrs,
-                             struct tcp_tmp_variables *const tmp,
+                             const struct tcp_tmp_variables *const tmp,
                              uint8_t *const rohc_pkt,
                              const size_t rohc_pkt_max_len)
 {
-	struct sc_tcp_context *const tcp_context = context->specific;
+	const struct sc_tcp_context *const tcp_context = ref_ctxt->specific;
 
 	uint8_t *rohc_remain_data = rohc_pkt;
 	size_t rohc_remain_len = rohc_pkt_max_len;
@@ -91,13 +100,13 @@ int tcp_code_replicate_chain(struct rohc_comp_ctxt *const context,
 	{
 		const struct rohc_pkt_ip_hdr *const ip_hdr =
 			&(uncomp_pkt_hdrs->ip_hdrs[ip_hdr_pos]);
-		ip_context_t *const ip_context = &(tcp_context->ip_contexts[ip_hdr_pos]);
+		const ip_context_t *const ip_context = &(tcp_context->ip_contexts[ip_hdr_pos]);
 
 		if(ip_hdr->version == IPV4)
 		{
 			const rohc_ip_id_behavior_t ip_id_behavior =
-				tmp->ip_id_behaviors[ip_hdr_pos];
-			const bool ttl_hopl_changed = tmp->ttl_hopl_changed[ip_hdr_pos];
+				tmp->changes[ip_hdr_pos].ip_id_behavior;
+			const bool ttl_hopl_changed = tmp->changes[ip_hdr_pos].ttl_hopl_changed;
 
 			ret = tcp_code_replicate_ipv4_part(context, ip_context, ip_hdr->ipv4,
 			                                   ip_id_behavior, ttl_hopl_changed,
@@ -148,7 +157,7 @@ int tcp_code_replicate_chain(struct rohc_comp_ctxt *const context,
 	}
 
 	/* add TCP replicate part */
-	ret = tcp_code_replicate_tcp_part(context, uncomp_pkt_hdrs, tmp,
+	ret = tcp_code_replicate_tcp_part(context, ref_ctxt, uncomp_pkt_hdrs, tmp,
 	                                  rohc_remain_data, rohc_remain_len);
 	if(ret < 0)
 	{
@@ -171,7 +180,7 @@ error:
 /**
  * @brief Build the replicate part of the IPv4 header
  *
- * @param context         The compression context
+ * @param context         The real compression context for traces and update
  * @param ip_context      The specific IP compression context
  * @param ipv4            The IPv4 header
  * @param ip_id_behavior  The IP-ID behavior of the IPv4 header
@@ -182,7 +191,7 @@ error:
  *                        -1 in case of error
  */
 static int tcp_code_replicate_ipv4_part(const struct rohc_comp_ctxt *const context,
-                                        ip_context_t *const ip_context,
+                                        const ip_context_t *const ip_context,
                                         const struct ipv4_hdr *const ipv4,
                                         const rohc_ip_id_behavior_t ip_id_behavior,
                                         const bool ttl_changed,
@@ -249,12 +258,6 @@ static int tcp_code_replicate_ipv4_part(const struct rohc_comp_ctxt *const conte
 	                ip_context->ttl_hopl, ipv4->ttl);
 	ipv4_replicate->ttl_flag = ttl_hopl_indicator;
 
-	/* TODO: should not update context there */
-	ip_context->dscp = ipv4->dscp;
-	ip_context->ttl_hopl = ipv4->ttl;
-	ip_context->df = ipv4->df;
-	ip_context->last_ip_id = rohc_ntoh16(ipv4->id);
-
 	rohc_comp_dump_buf(context, "IPv4 replicate part", rohc_data, ipv4_replicate_len);
 
 	return ipv4_replicate_len;
@@ -267,7 +270,7 @@ error:
 /**
  * @brief Build the replicate part of the IPv6 header
  *
- * @param context         The compression context
+ * @param context         The real compression context for traces and update
  * @param ip_context      The specific IP compression context
  * @param ipv6            The IPv6 header
  * @param[out] rohc_data  The ROHC packet being built
@@ -276,7 +279,7 @@ error:
  *                        -1 in case of error
  */
 static int tcp_code_replicate_ipv6_part(const struct rohc_comp_ctxt *const context,
-                                        ip_context_t *const ip_context,
+                                        const ip_context_t *const ip_context,
                                         const struct ipv6_hdr *const ipv6,
                                         uint8_t *const rohc_data,
                                         const size_t rohc_max_len)
@@ -326,10 +329,6 @@ static int tcp_code_replicate_ipv6_part(const struct rohc_comp_ctxt *const conte
 		ipv6_replicate2->flow_label2 = ipv6->flow2;
 	}
 
-	/* TODO: should not update context there */
-	ip_context->dscp = dscp;
-	ip_context->ttl_hopl = ipv6->hl;
-
 	rohc_comp_dump_buf(context, "IPv6 replicate part", rohc_data, ipv6_replicate_len);
 
 	return ipv6_replicate_len;
@@ -342,7 +341,7 @@ error:
 /**
  * @brief Build the replicate part of the IPv6 option header
  *
- * @param context         The compression context
+ * @param context         The real compression context for traces and update
  * @param ext             The IPv6 extension header
  * @param[out] rohc_data  The ROHC packet being built
  * @param rohc_max_len    The max remaining length in the ROHC buffer
@@ -398,9 +397,61 @@ error:
 
 
 /**
+ * @brief Build the port_replicate() encoding scheme
+ *
+ * @param port_ctxt       The reference value of the TCP port in the context
+ * @param port_pkt_nbo    The value of the TCP port in the packet to compress
+ * @param[out] rohc_data  The ROHC packet being built
+ * @param rohc_max_len    The max remaining length in the ROHC buffer
+ * @return                The type of port_replicate() encoding,
+ *                        ROHC_TCP_PORT_RESERVED in case of problem
+ */
+static rohc_tcp_port_type_t tcp_code_replicate_tcp_port(const uint16_t port_ctxt,
+                                                        const uint16_t port_pkt_nbo,
+                                                        uint8_t *const rohc_data,
+                                                        const size_t rohc_max_len)
+{
+	const uint16_t port_pkt = rohc_ntoh16(port_pkt_nbo);
+	size_t encoding_type;
+
+	if(port_pkt == port_ctxt)
+	{
+		/* TCP port is static: no need to transmit it */
+		encoding_type = ROHC_TCP_PORT_STATIC;
+	}
+	else if((port_pkt & 0xff00) == (port_ctxt & 0xff00))
+	{
+		/* TCP port is not static: transmitting the 8 LSB is enough */
+		if(rohc_max_len < sizeof(uint8_t))
+		{
+			goto error;
+		}
+		encoding_type = ROHC_TCP_PORT_LSB8;
+		rohc_data[0] = (port_pkt & 0xff);
+	}
+	else
+	{
+		/* TCP port is not static: transmitting it in full is required */
+		if(rohc_max_len < sizeof(uint16_t))
+		{
+			goto error;
+		}
+		encoding_type = ROHC_TCP_PORT_IRREGULAR;
+		memcpy(rohc_data, &port_pkt_nbo, sizeof(uint16_t));
+	}
+
+	return encoding_type;
+
+error:
+	return ROHC_TCP_PORT_RESERVED;
+}
+
+
+/**
  * @brief Build the replicate part of the TCP header
  *
- * @param context         The compression context
+ * @param context         The real compression context for traces and update
+ * @param ref_ctxt        The reference compression context to detect changes
  * @param uncomp_pkt_hdrs The uncompressed headers to encode
  * @param tmp             The temporary state for the compressed packet
  * @param[out] rohc_data  The ROHC packet being built
@@ -409,13 +460,14 @@ error:
  *                        -1 in case of error
  */
 static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const context,
+                                       const struct rohc_comp_ctxt *const ref_ctxt,
                                        const struct rohc_pkt_hdrs *const uncomp_pkt_hdrs,
-                                       struct tcp_tmp_variables *const tmp,
+                                       const struct tcp_tmp_variables *const tmp,
                                        uint8_t *const rohc_data,
                                        const size_t rohc_max_len)
 {
 	const uint8_t oa_repetitions_nr = context->compressor->oa_repetitions_nr;
-	struct sc_tcp_context *const tcp_context = context->specific;
+	const struct sc_tcp_context *const tcp_context = ref_ctxt->specific;
 	const struct tcphdr *const tcp = (struct tcphdr *) uncomp_pkt_hdrs->tcp;
 
 	uint8_t *rohc_remain_data = rohc_data;
@@ -424,7 +476,6 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 	tcp_replicate_t *const tcp_replicate = (tcp_replicate_t *) rohc_data;
 	const size_t tcp_replicate_len = sizeof(tcp_replicate_t);
 
-	bool no_item_needed;
 	int indicator;
 	int ret;
 
@@ -444,11 +495,11 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 	tcp_replicate->ack_flag = tcp->ack_flag;
 	tcp_replicate->psh_flag = tcp->psh_flag;
 	tcp_replicate->rsf_flags = rsf_index_enc(tcp->rsf_flags);
-	tcp_replicate->ecn_used = tcp_context->ecn_used;
+	tcp_replicate->ecn_used = tmp->ecn_used;
 
 	/* MSN */
-	tcp_replicate->msn = rohc_hton16(tcp_context->msn);
-	rohc_comp_debug(context, "MSN 0x%02x present", tcp_context->msn);
+	tcp_replicate->msn = rohc_hton16(tmp->new_msn);
+	rohc_comp_debug(context, "MSN 0x%02x present", tmp->new_msn);
 
 	/* TCP sequence number */
 	tcp_replicate->seq_num = tcp->seq_num;
@@ -458,42 +509,43 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 	rohc_remain_data += sizeof(tcp_replicate_t);
 	rohc_remain_len -= sizeof(tcp_replicate_t);
 
-	/* source port */
-	/* TODO: better compression */
-	if(rohc_remain_len < sizeof(uint16_t))
+	/* TCP source port */
+	tcp_replicate->src_port_presence =
+		tcp_code_replicate_tcp_port(ref_ctxt->fingerprint.src_port, tcp->src_port,
+		                            rohc_remain_data, rohc_remain_len);
+	if(tcp_replicate->src_port_presence == ROHC_TCP_PORT_RESERVED)
 	{
-		rohc_comp_warn(context, "ROHC buffer too small for the TCP replicate part: "
-		               "%zu bytes required for TCP source port, but only %zu bytes available",
-		               sizeof(uint16_t), rohc_remain_len);
+		rohc_comp_warn(context, "ROHC buffer too small for the TCP replicate part: 1-2 "
+		               "bytes required for TCP source port, but only %zu bytes "
+		               "available", rohc_max_len);
 		goto error;
 	}
-	tcp_replicate->src_port_presence = ROHC_TCP_PORT_IRREGULAR; /* TODO */
-	memcpy(rohc_remain_data, &tcp->src_port, sizeof(uint16_t));
-	rohc_remain_data += sizeof(uint16_t);
-	rohc_remain_len -= sizeof(uint16_t);
-	rohc_comp_debug(context, "TCP source port %spresent",
-	                tcp_replicate->src_port_presence ? "" : "not ");
+	rohc_comp_debug(context, "transmit %u bytes of TCP source port",
+	                tcp_replicate->src_port_presence);
+	rohc_remain_data += tcp_replicate->src_port_presence;
+	rohc_remain_len -= tcp_replicate->src_port_presence;
 
-	/* destination port */
-	/* TODO: better compression */
-	if(rohc_remain_len < sizeof(uint16_t))
+	/* TCP destination port */
+	tcp_replicate->dst_port_presence =
+		tcp_code_replicate_tcp_port(ref_ctxt->fingerprint.dst_port, tcp->dst_port,
+		                            rohc_remain_data, rohc_remain_len);
+	if(tcp_replicate->dst_port_presence == ROHC_TCP_PORT_RESERVED)
 	{
-		rohc_comp_warn(context, "ROHC buffer too small for the TCP replicate part: "
-		               "%zu bytes required for TCP destination port, but only %zu bytes available",
-		               sizeof(uint16_t), rohc_remain_len);
+		rohc_comp_warn(context, "ROHC buffer too small for the TCP replicate part: 1-2 "
+		               "bytes required for TCP destination port, but only %zu bytes "
+		               "available", rohc_max_len);
 		goto error;
 	}
-	tcp_replicate->dst_port_presence = ROHC_TCP_PORT_IRREGULAR; /* TODO */
-	memcpy(rohc_remain_data, &tcp->dst_port, sizeof(uint16_t));
-	rohc_remain_data += sizeof(uint16_t);
-	rohc_remain_len -= sizeof(uint16_t);
-	rohc_comp_debug(context, "TCP destination port %spresent",
-	                tcp_replicate->dst_port_presence ? "" : "not ");
+	rohc_comp_debug(context, "transmit %u bytes of TCP destination port",
+	                tcp_replicate->dst_port_presence);
+	rohc_remain_data += tcp_replicate->dst_port_presence;
+	rohc_remain_len -= tcp_replicate->dst_port_presence;
 
 	/* window */
 	{
-		const bool cr_tcp_window_needed = (tmp->tcp_window_changed ||
-		                                   tcp_context->cr_tcp_window_present);
+		const bool cr_tcp_window_needed =
+			(tmp->tcp_window_changed ||
+			 tcp_context->tcp_window_change_count < oa_repetitions_nr);
 		ret = c_static_or_irreg16(tcp->window, !cr_tcp_window_needed,
 		                          rohc_remain_data, rohc_remain_len, &indicator);
 		if(ret < 0)
@@ -502,7 +554,6 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 			goto error;
 		}
 		tcp_replicate->window_presence = indicator;
-		tcp_context->cr_tcp_window_present = !!indicator;
 		rohc_remain_data += ret;
 		rohc_remain_len -= ret;
 		rohc_comp_debug(context, "window_indicator = %d, window = 0x%x on %d bytes",
@@ -516,7 +567,7 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 	{
 		const bool cr_tcp_urg_ptr_needed =
 			(tmp->tcp_urg_ptr_changed ||
-			 tcp_context->cr_tcp_urg_ptr_present);
+			 tcp_context->tcp_urg_ptr_trans_nr < oa_repetitions_nr);
 		ret = c_static_or_irreg16(tcp->urg_ptr, !cr_tcp_urg_ptr_needed,
 		                          rohc_remain_data, rohc_remain_len, &indicator);
 		if(ret < 0)
@@ -525,7 +576,6 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 			goto error;
 		}
 		tcp_replicate->urp_presence = indicator;
-		tcp_context->cr_tcp_urg_ptr_present = indicator;
 		rohc_remain_data += ret;
 		rohc_remain_len -= ret;
 		rohc_comp_debug(context, "urg_ptr_present = %d (URG pointer encoded on %d "
@@ -537,8 +587,9 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 	 * important to transmit all packets without any change, even if those bits
 	 * will be ignored at reception */
 	{
-		const bool cr_tcp_ack_num_needed = (!tmp->tcp_ack_num_unchanged ||
-		                                    tcp_context->cr_tcp_ack_num_present);
+		const bool cr_tcp_ack_num_needed =
+			(!tmp->tcp_ack_num_unchanged ||
+			 tcp_context->tcp_ack_num_trans_nr < oa_repetitions_nr);
 		ret = c_static_or_irreg32(tcp->ack_num, !cr_tcp_ack_num_needed,
 		                          rohc_remain_data, rohc_remain_len, &indicator);
 		if(ret < 0)
@@ -547,7 +598,6 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 			goto error;
 		}
 		tcp_replicate->ack_presence = indicator;
-		tcp_context->cr_tcp_ack_num_present = !!indicator;
 		rohc_remain_data += ret;
 		rohc_remain_len -= ret;
 		rohc_comp_debug(context, "TCP ack_number %spresent",
@@ -555,7 +605,7 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 	}
 
 	/* ecn_padding + tcp_res_flags + tcp_ecn_flags */
-	if(tcp_context->ecn_used)
+	if(tmp->ecn_used)
 	{
 		if(rohc_remain_len < sizeof(uint16_t))
 		{
@@ -587,11 +637,8 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 
 	/* ack_stride */
 	{
-		const bool is_ack_stride_static =
-			tcp_is_ack_stride_static(tcp_context->ack_stride,
-			                         tcp_context->ack_num_scaling_nr,
-			                         oa_repetitions_nr);
-		ret = c_static_or_irreg16(rohc_hton16(tcp_context->ack_stride),
+		const bool is_ack_stride_static = !tmp->ack_num_scaling_changed;
+		ret = c_static_or_irreg16(rohc_hton16(tmp->ack_stride),
 		                          is_ack_stride_static,
 		                          rohc_remain_data, rohc_remain_len, &indicator);
 		if(ret < 0)
@@ -602,39 +649,32 @@ static int tcp_code_replicate_tcp_part(const struct rohc_comp_ctxt *const contex
 		tcp_replicate->ack_stride_flag = indicator;
 		rohc_remain_data += ret;
 		rohc_remain_len -= ret;
-		rohc_comp_debug(context, "TCP ack_stride %spresent (ack_stride = %u, ack_num_scaling_nr = %u)",
-		                tcp_replicate->ack_stride_flag ? "" : "not ", tcp_context->ack_stride, tcp_context->ack_num_scaling_nr);
+		rohc_comp_debug(context, "TCP ack_stride %spresent (ack_stride = %u)",
+		                tcp_replicate->ack_stride_flag ? "" : "not ",
+		                tmp->ack_stride);
 	}
 
-	/* the structure of the list of TCP options changed or at least one of
-	 * the option changed, compress them */
-	ret = c_tcp_code_tcp_opts_list_item(context, uncomp_pkt_hdrs,
-	                                    ROHC_CHAIN_REPLICATE,
-	                                    &tcp_context->tcp_opts, &tmp->tcp_opts,
-	                                    rohc_remain_data, rohc_remain_len,
-	                                    &no_item_needed);
-	if(ret < 0)
+	/* RFC6846 section 6.3.7: The entire table of TCP options items is always
+	 * replicated when using the IR-CR packet */
 	{
-		rohc_comp_warn(context, "failed to compress TCP options");
-		goto error;
-	}
-	if(tmp->tcp_opts.do_list_struct_changed ||
-	   tmp->tcp_opts.do_list_static_changed ||
-	   !no_item_needed)
-	{
+		bool all_items_needed[MAX_TCP_OPTION_INDEX + 1] =
+			{ true, true, true, true, true, true, true, true,
+			  true, true, true, true, true, true, true, true };
+
 		rohc_comp_debug(context, "compressed list of TCP options: list present");
 		tcp_replicate->list_present = 1;
+		ret = c_tcp_code_tcp_opts_list_item(context, uncomp_pkt_hdrs,
+		                                    &tmp->tcp_opts, all_items_needed,
+		                                    rohc_remain_data, rohc_remain_len);
+		if(ret < 0)
+		{
+			rohc_comp_warn(context, "failed to compress TCP options");
+			goto error;
+		}
 #ifndef __clang_analyzer__ /* silent warning about dead in/decrement */
 		rohc_remain_data += ret;
 #endif
 		rohc_remain_len -= ret;
-	}
-	else
-	{
-		/* the structure of the list of TCP options did not change, and no
-		 * option changed, so remove the compressed list */
-		rohc_comp_debug(context, "compressed list of TCP options: list not present");
-		tcp_replicate->list_present = 0;
 	}
 
 	rohc_comp_dump_buf(context, "TCP replicate part", rohc_data,
