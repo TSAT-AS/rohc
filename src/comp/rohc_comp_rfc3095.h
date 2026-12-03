@@ -211,6 +211,8 @@ struct rfc3095_tmp_state
 
 	/** The number of IP headers */
 	uint8_t ip_hdr_nr;
+	/* explicit padding: implicit on 64-bit targets, missing on 32-bit ones */
+	uint8_t unused1[4];
 	/** The changes of the IP headers */
 	struct rfc3095_ip_hdr_changes ip_hdr_changes[ROHC_MAX_IP_HDRS];
 
@@ -266,6 +268,8 @@ struct rfc3095_tmp_state
 	uint8_t uo_crc;
 
 	struct ts_sc_changes ts_sc;
+	/* explicit padding: implicit on 64-bit targets, missing on 32-bit ones */
+	uint8_t unused2[4];
 };
 
 /* compiler sanity check for C11-compliant compilers and GCC >= 4.6 */

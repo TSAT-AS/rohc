@@ -60,7 +60,8 @@ struct rohc_list
 	uint8_t items_nr;
 	/** How many times the list was transmitted? */
 	uint8_t counter;
-	uint8_t unused2[4];
+	/* pad to a multiple of 8 bytes with 8-byte pointers as with 4-byte ones */
+	uint8_t unused2[(sizeof(void *) == 8) ? 4 : 8];
 };
 
 /* compiler sanity check for C11-compliant compilers and GCC >= 4.6 */

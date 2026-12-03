@@ -199,6 +199,8 @@ struct sc_tcp_context
 
 	uint16_t urg_ptr_nbo;
 	uint16_t window_nbo;
+	/* explicit padding: implicit on 64-bit targets, missing on 32-bit ones */
+	uint8_t unused3[4];
 };
 
 /* compiler sanity check for C11-compliant compilers and GCC >= 4.6 */
