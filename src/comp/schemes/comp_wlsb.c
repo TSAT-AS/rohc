@@ -137,8 +137,10 @@ void c_add_wlsb(struct c_wlsb *const wlsb,
 		{
 			wlsb->window[i].sn = sn;
 			wlsb->window[i].value = value;
-			wlsb->next = 1;
 		}
+		/* the next entry to write is the second one, or the only one if the
+		 * window holds a single entry */
+		wlsb->next = 1 % wlsb->window_width;
 		wlsb->count = wlsb->window_width;
 	}
 	else
