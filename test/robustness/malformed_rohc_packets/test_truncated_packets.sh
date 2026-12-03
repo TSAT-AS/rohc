@@ -53,7 +53,7 @@ failures_nr=0
 for capture in $( find ${BASEDIR}/../../non_regression/ -name ${capture_variant}.pcap ) ; do
 
 	# run the test for one capture
-	${APP} \
+	${CROSS_COMPILATION_EMULATOR} ${APP} \
 		--cid-type ${cid_type} \
 		--rohc-version ${rohc_version} \
 		${capture} \
