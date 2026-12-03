@@ -1005,6 +1005,7 @@ AC_CONFIG_FILES([ \
 	test/functional/packet_types/Makefile \
 	test/functional/rtp_detection/Makefile \
 	test/functional/segment/Makefile \
+	test/functional/tcp_scenarios/Makefile \
 	test/robustness/Makefile \
 	test/robustness/empty_payload/Makefile \
 	test/robustness/damaged_packet/Makefile \

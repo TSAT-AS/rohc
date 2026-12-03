@@ -11,5 +11,6 @@ SUBDIRS = \
 	context_reuse \
 	packet_types \
 	rtp_detection \
-	segment
+	segment \
+	tcp_scenarios
 
