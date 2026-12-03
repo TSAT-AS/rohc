@@ -174,3 +174,5 @@ contrib/python/_rohc.so
 contrib/python/.coverage
 contrib/python/htmlcov/
 dump_stream_cid_*.pcap
+check-native-logs/
+check-arm-logs/
