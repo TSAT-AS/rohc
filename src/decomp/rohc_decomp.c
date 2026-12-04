@@ -156,6 +156,9 @@ static bool rohc_decomp_profile_enabled_nocheck(const struct rohc_decomp *const 
                                                 const rohc_profile_t profile)
 	__attribute__((warn_unused_result, nonnull(1)));
 
+static rohc_profile_t rohc_decomp_feedback_profile_no_ctxt(const struct rohc_decomp *const decomp)
+	__attribute__((warn_unused_result, nonnull(1)));
+
 static struct rohc_decomp_ctxt * context_create(struct rohc_decomp *decomp,
                                                 const rohc_cid_t cid,
                                                 const struct rohc_decomp_profile *const profile)
@@ -2043,6 +2046,54 @@ error:
 
 
 /**
+ * @brief Get the profile that decides the format of a feedback without context
+ *
+ * The FEEDBACK-2 format depends on the profile of the context: the profiles of
+ * RFC 3095 use one format, the TCP profile (RFC 6846) and the ROHCv2 profiles
+ * (RFC 5225) another one with a mandatory CRC. When a packet refers to a
+ * context that the decompressor does not have (after a restart for example),
+ * the profile is not known.
+ *
+ * If every enabled profile that uses FEEDBACK-2 takes the RFC 6846 format, the
+ * feedback is built in that format. The compressor would discard it otherwise,
+ * because the CRC is missing, and go on sending packets that cannot be
+ * decompressed. In all other cases the RFC 3095 format is kept.
+ *
+ * @param decomp  The ROHC decompressor
+ * @return        ROHC_PROFILE_TCP if the RFC 6846 format shall be used,
+ *                ROHC_PROFILE_GENERAL if the RFC 3095 format shall be used
+ */
+static rohc_profile_t rohc_decomp_feedback_profile_no_ctxt(const struct rohc_decomp *const decomp)
+{
+	bool rfc6846_format = false;
+	size_t major;
+	size_t minor;
+
+	for(major = 0; major <= ROHC_PROFILE_ID_MAJOR_MAX; major++)
+	{
+		for(minor = 0; minor <= ROHC_PROFILE_ID_MINOR_MAX; minor++)
+		{
+			const rohc_profile_t profile = (rohc_profile_t) ((major << 8) | minor);
+
+			if(!decomp->enabled_profiles[major][minor] ||
+			   profile == ROHC_PROFILE_UNCOMPRESSED)
+			{
+				/* the Uncompressed profile does not use FEEDBACK-2 */
+				continue;
+			}
+			if(profile != ROHC_PROFILE_TCP && !rohc_profile_is_rohcv2(profile))
+			{
+				return ROHC_PROFILE_GENERAL;
+			}
+			rfc6846_format = true;
+		}
+	}
+
+	return (rfc6846_format ? ROHC_PROFILE_TCP : ROHC_PROFILE_GENERAL);
+}
+
+
+/**
  * @brief Build a negative ACK feedback
  *
  * There are two types of negative feedback: NACK and STATIC-NACK.
@@ -2292,6 +2343,12 @@ static bool rohc_decomp_feedback_nack(struct rohc_decomp *const decomp,
 		uint8_t *feedbackp;
 		size_t feedbacksize;
 		size_t feedback_hdr_len;
+		/* the profile that decides the format of the feedback: the one of the
+		 * context, or the one deduced from the enabled profiles if the packet
+		 * refers to a context that does not exist */
+		const rohc_profile_t fb_profile_id =
+			(infos->context_found ? infos->profile_id :
+			 rohc_decomp_feedback_profile_no_ctxt(decomp));
 
 		rohc_debug(decomp, ROHC_TRACE_DECOMP, infos->profile_id,
 		           "should send a negative ACK (CID = %u, NACK type = %d, current "
@@ -2303,7 +2360,7 @@ static bool rohc_decomp_feedback_nack(struct rohc_decomp *const decomp,
 		           k_too_many, decomp->ack_rate_limits.speed.threshold);
 
 		/* prepare FEEDBACK-2 */
-		if(!f_feedback2(infos->profile_id, ack_type, infos->mode, infos->sn_bits,
+		if(!f_feedback2(fb_profile_id, ack_type, infos->mode, infos->sn_bits,
 		                infos->sn_bits_nr, &sfeedback))
 		{
 			rohc_warning(decomp, ROHC_TRACE_DECOMP, infos->profile_id,
@@ -2314,8 +2371,8 @@ static bool rohc_decomp_feedback_nack(struct rohc_decomp *const decomp,
 		           "FEEDBACK-2 is %d-byte long", sfeedback.size);
 
 		/* use CRC option if mode change requested */
-		if(infos->profile_id == ROHC_PROFILE_TCP ||
-		   rohc_profile_is_rohcv2(infos->profile_id))
+		if(fb_profile_id == ROHC_PROFILE_TCP ||
+		   rohc_profile_is_rohcv2(fb_profile_id))
 		{
 			crc_present = ROHC_FEEDBACK_WITH_CRC_BASE;
 		}
