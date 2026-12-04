@@ -192,41 +192,85 @@ static void report(const bool ok, const char *const format, ...)
 }
 
 
-static bool link_create(struct link *const lnk, const struct mode *const mode)
+/**
+ * Create the compressor and the decompressor of one side
+ *
+ * tcp_only: enable the TCP profile only, instead of Uncompressed, IP-only and TCP
+ */
+static bool side_create(struct side *const s,
+                        const struct mode *const mode,
+                        const bool tcp_only)
+{
+	memset(s, 0, sizeof(struct side));
+
+	s->comp = rohc_comp_new2(ROHC_SMALL_CID, ROHC_SMALL_CID_MAX,
+	                         gen_random_num, NULL);
+	if(s->comp == NULL)
+	{
+		return false;
+	}
+	if(!(tcp_only ?
+	     rohc_comp_enable_profile(s->comp, ROHC_PROFILE_TCP) :
+	     rohc_comp_enable_profiles(s->comp, ROHC_PROFILE_UNCOMPRESSED,
+	                               ROHC_PROFILE_IP, ROHC_PROFILE_TCP, -1)) ||
+	   !rohc_comp_set_optimistic_approach(s->comp, mode->repetitions))
+	{
+		return false;
+	}
+
+	s->decomp = rohc_decomp_new2(ROHC_SMALL_CID, ROHC_SMALL_CID_MAX,
+	                             mode->decomp_mode);
+	if(s->decomp == NULL)
+	{
+		return false;
+	}
+	if(!(tcp_only ?
+	     rohc_decomp_enable_profile(s->decomp, ROHC_PROFILE_TCP) :
+	     rohc_decomp_enable_profiles(s->decomp, ROHC_PROFILE_UNCOMPRESSED,
+	                                 ROHC_PROFILE_IP, ROHC_PROFILE_TCP, -1)))
+	{
+		return false;
+	}
+	return true;
+}
+
+
+static void side_destroy(struct side *const s)
+{
+	if(s->comp != NULL)
+	{
+		rohc_comp_free(s->comp);
+		s->comp = NULL;
+	}
+	if(s->decomp != NULL)
+	{
+		rohc_decomp_free(s->decomp);
+		s->decomp = NULL;
+	}
+}
+
+
+static bool link_create2(struct link *const lnk,
+                         const struct mode *const mode,
+                         const bool tcp_only)
 {
 	size_t i;
 
 	memset(lnk, 0, sizeof(struct link));
 	for(i = 0; i < 2; i++)
 	{
-		struct side *const s = &lnk->side[i];
-
-		s->comp = rohc_comp_new2(ROHC_SMALL_CID, ROHC_SMALL_CID_MAX,
-		                         gen_random_num, NULL);
-		if(s->comp == NULL)
-		{
-			return false;
-		}
-		if(!rohc_comp_enable_profiles(s->comp, ROHC_PROFILE_UNCOMPRESSED,
-		                              ROHC_PROFILE_IP, ROHC_PROFILE_TCP, -1) ||
-		   !rohc_comp_set_optimistic_approach(s->comp, mode->repetitions))
-		{
-			return false;
-		}
-
-		s->decomp = rohc_decomp_new2(ROHC_SMALL_CID, ROHC_SMALL_CID_MAX,
-		                             mode->decomp_mode);
-		if(s->decomp == NULL)
-		{
-			return false;
-		}
-		if(!rohc_decomp_enable_profiles(s->decomp, ROHC_PROFILE_UNCOMPRESSED,
-		                                ROHC_PROFILE_IP, ROHC_PROFILE_TCP, -1))
+		if(!side_create(&lnk->side[i], mode, tcp_only))
 		{
 			return false;
 		}
 	}
 	return true;
+}
+
+
+static bool link_create(struct link *const lnk, const struct mode *const mode)
+{
+	return link_create2(lnk, mode, false);
 }
 
 
@@ -236,14 +280,7 @@ static void link_destroy(struct link *const lnk)
 
 	for(i = 0; i < 2; i++)
 	{
-		if(lnk->side[i].comp != NULL)
-		{
-			rohc_comp_free(lnk->side[i].comp);
-		}
-		if(lnk->side[i].decomp != NULL)
-		{
-			rohc_decomp_free(lnk->side[i].decomp);
-		}
+		side_destroy(&lnk->side[i]);
 	}
 }
 
@@ -1136,6 +1173,100 @@ static void test_replication(const bool lose_first)
 
 
 /** IP packets and ROHC packets that do not start on an aligned address */
+/**
+ * One side loses all its contexts (it restarted) in the middle of a polled
+ * connection. The other side goes on with compressed headers that refer to a
+ * context the restarted side does not have. In O-mode the restarted side
+ * answers with a STATIC-NACK, which makes the other side send full headers.
+ *
+ * Returns the number of polls after the restart before a poll gets through in
+ * both directions, or -1 if none of 100 does.
+ */
+static int run_restart(const bool tcp_only, bool *const clean_afterwards)
+{
+	struct link lnk;
+	struct conn k;
+	struct stats st[2];
+	int first_ok = -1;
+	unsigned int i;
+
+	*clean_afterwards = false;
+	if(!link_create2(&lnk, &modes[MODE_O], tcp_only))
+	{
+		return -1;
+	}
+	memset(st, 0, sizeof(st));
+	lnk.st = st;
+	conn_init(&k, 46000, 502, 37);
+	tcp_open(&lnk, &k);
+	for(i = 0; i < 50; i++)
+	{
+		lnk.now_ms += 5000;
+		flow_poll_once(&lnk, &k);
+	}
+	if(!clean(st))
+	{
+		link_destroy(&lnk);
+		return -1;
+	}
+
+	/* the server side restarts */
+	side_destroy(&lnk.side[SERVER]);
+	if(!side_create(&lnk.side[SERVER], &modes[MODE_O], tcp_only))
+	{
+		link_destroy(&lnk);
+		return -1;
+	}
+
+	for(i = 0; i < 100 && first_ok < 0; i++)
+	{
+		memset(st, 0, sizeof(st));
+		lnk.now_ms += 5000;
+		flow_poll_once(&lnk, &k);
+		if(undelivered(&st[CLIENT]) + undelivered(&st[SERVER]) == 0)
+		{
+			first_ok = (int) i;
+		}
+	}
+	if(first_ok >= 0)
+	{
+		memset(st, 0, sizeof(st));
+		for(i = 0; i < 50; i++)
+		{
+			lnk.now_ms += 5000;
+			flow_poll_once(&lnk, &k);
+		}
+		*clean_afterwards =
+			(undelivered(&st[CLIENT]) + undelivered(&st[SERVER]) == 0);
+	}
+	link_destroy(&lnk);
+	return first_ok;
+}
+
+
+static void test_restart(void)
+{
+	bool clean_afterwards;
+	int polls;
+
+	/* default rate limit: a STATIC-NACK after 10 failures in 32 packets, the
+	 * restarted side receives 2 packets per poll */
+	polls = run_restart(true, &clean_afterwards);
+	check(polls >= 0 && polls <= 8 && clean_afterwards,
+	      "TCP profile only: one side restarts, the connection gets through "
+	      "again after %d polls and stays clean", polls);
+
+	/* with profiles of both feedback formats enabled, the decompressor cannot
+	 * tell the format for an unknown context and keeps the RFC 3095 one */
+	polls = run_restart(false, &clean_afterwards);
+	report(polls >= 0,
+	       "Uncompressed, IP-only and TCP profiles: one side restarts, %s",
+	       polls >= 0 ? "the connection gets through again" :
+	       "the connection does not get through within 100 polls (the "
+	       "feedback format cannot be told without a context)");
+}
+
+
 static void test_alignment(void)
 {
 	size_t align;
@@ -1247,6 +1378,9 @@ int main(int argc, char *argv[])
 	printf("\nContext Replication (O-mode, 4 repetitions)\n");
 	test_replication(false);
 	test_replication(true);
+
+	printf("\nRestart of one side (O-mode, 4 repetitions)\n");
+	test_restart();
 
 	printf("\nBuffer alignment (O-mode, 4 repetitions)\n");
 	test_alignment();
